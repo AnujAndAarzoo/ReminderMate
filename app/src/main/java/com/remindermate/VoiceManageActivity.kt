@@ -44,12 +44,14 @@ private data class ManagementCommand(
 class VoiceManageActivity : ComponentActivity() {
     private var onPermissionGranted: (() -> Unit)? = null
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) onPermissionGranted?.invoke()
+        val callback = onPermissionGranted
+        onPermissionGranted = null
+        callback?.invoke()
     }
 
     fun listen(language: String, onText: (String) -> Unit, onError: (String) -> Unit) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            onPermissionGranted = { listen(language, onText, onError) }
+            onPermissionGranted = { if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) listen(language, onText, onError) else onError("Microphone permission denied. Type your command instead.") }
             permission.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
@@ -57,17 +59,20 @@ class VoiceManageActivity : ComponentActivity() {
             onError("Speech recognition is unavailable. Use the command examples or try again when speech services are available.")
             return
         }
+        activeRecognizer?.destroy()
         val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        activeRecognizer = recognizer
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
-            override fun onError(error: Int) { recognizer.destroy(); onError("Couldn't recognize speech. Please try again or use the text command.") }
+            override fun onError(error: Int) { recognizer.destroy(); activeRecognizer = null; onError("Couldn't recognize speech. Please try again or use the text command.") }
             override fun onResults(results: Bundle?) {
                 val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 recognizer.destroy()
+                activeRecognizer = null
                 if (spoken.isNullOrBlank()) onError("No speech detected. Please try again.") else onText(spoken)
             }
             override fun onPartialResults(partialResults: Bundle?) {}
@@ -79,6 +84,13 @@ class VoiceManageActivity : ComponentActivity() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
         })
+    }
+
+    private var activeRecognizer: SpeechRecognizer? = null
+    override fun onDestroy() {
+        activeRecognizer?.destroy()
+        activeRecognizer = null
+        super.onDestroy()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
