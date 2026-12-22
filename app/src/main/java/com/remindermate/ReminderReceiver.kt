@@ -27,8 +27,9 @@ class ReminderReceiver : BroadcastReceiver() {
                 if (reminder.completed) return@launch
                 when (intent.action) {
                     ACTION_DONE -> {
-                        dao.update(reminder.copy(completed = true, snoozedUntil = 0L))
-                        ReminderScheduler.cancel(context, id)
+                        val updated = ReminderScheduler.afterCompletion(reminder)
+                        dao.update(updated)
+                        ReminderScheduler.schedule(context, updated)
                         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(id.toInt())
                         return@launch
                     }
@@ -41,13 +42,12 @@ class ReminderReceiver : BroadcastReceiver() {
                         return@launch
                     }
                 }
-                if (reminder.snoozedUntil > 0L) dao.update(reminder.copy(snoozedUntil = 0L))
-                showNotification(context, reminder.id, reminder.title, reminder.notes)
-                val next = nextOccurrence(reminder.dueAt, reminder.repeat)
-                if (next != null) {
-                    val updated = reminder.copy(dueAt = next, snoozedUntil = 0L)
-                    dao.update(updated)
-                    ReminderScheduler.schedule(context, updated)
+                val trigger = ReminderScheduler.notificationTime(reminder)
+                if (intent.getLongExtra("scheduled_at", trigger) != trigger || trigger > System.currentTimeMillis()) return@launch
+                if (ReminderScheduler.wasDelivered(context, reminder)) return@launch
+                if (androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+                    showNotification(context, reminder.id, reminder.title, reminder.notes)
+                    ReminderScheduler.markDelivered(context, reminder)
                 }
             } finally { pending.finish() }
         }
@@ -127,3 +127,4 @@ class ReminderReceiver : BroadcastReceiver() {
         const val EXTRA_DELAY = "snooze_delay"
     }
 }
+

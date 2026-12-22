@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.remindermate.data.Reminder
 import com.remindermate.data.ReminderDatabase
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
@@ -105,7 +106,7 @@ private fun VoiceManageScreen(activity: VoiceManageActivity) {
     val context = LocalContext.current
     val dao = remember { ReminderDatabase.get(context).reminderDao() }
     val scope = rememberCoroutineScope()
-    var language by remember { mutableStateOf("en-IN") }
+    var language by remember { mutableStateOf(activity.intent.getStringExtra("voice_language") ?: "en-IN") }
     var commandText by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("Say what you want to do with an existing reminder.") }
     var pending by remember { mutableStateOf<ManagementCommand?>(null) }
@@ -146,6 +147,13 @@ private fun VoiceManageScreen(activity: VoiceManageActivity) {
             candidates = matches
             target = if (matches.size == 1) matches.first() else null
             status = if (matches.size == 1) "Please review the action and confirm." else "More than one reminder matches. Select the correct one."
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        activity.intent.getStringExtra("voice_command")?.takeIf { it.isNotBlank() }?.let { command ->
+            allReminders = dao.observeAll().first() .filter { item -> !item.completed }
+            interpret(command)
         }
     }
 
@@ -216,21 +224,27 @@ private fun VoiceManageScreen(activity: VoiceManageActivity) {
                                 withContext(Dispatchers.IO) {
                                     when (command.action) {
                                         VoiceAction.COMPLETE -> {
-                                            dao.update(selected.copy(completed = true, snoozedUntil = 0L))
-                                            ReminderScheduler.cancel(context, selected.id)
+                                            val updated = ReminderScheduler.afterCompletion(selected)
+                                            dao.update(updated)
+                                            ReminderScheduler.clearAlert(context, selected.id)
+                                            ReminderScheduler.clearAlert(context, updated.id)
+                                            ReminderScheduler.schedule(context, updated)
                                         }
                                         VoiceAction.SNOOZE -> {
                                             val updated = selected.copy(snoozedUntil = System.currentTimeMillis() + command.snoozeMinutes * 60_000L)
                                             dao.update(updated)
+                                            ReminderScheduler.clearAlert(context, updated.id)
                                             ReminderScheduler.schedule(context, updated)
                                         }
                                         VoiceAction.DELETE -> {
                                             dao.delete(selected)
+                                            ReminderScheduler.clearAlert(context, selected.id)
                                             ReminderScheduler.cancel(context, selected.id)
                                         }
                                         VoiceAction.RESCHEDULE -> {
                                             val updated = selected.copy(dueAt = command.dueAt!!, snoozedUntil = 0L)
                                             dao.update(updated)
+                                            ReminderScheduler.clearAlert(context, updated.id)
                                             ReminderScheduler.schedule(context, updated)
                                         }
                                         VoiceAction.PRIORITY -> dao.update(selected.copy(priority = command.priority!!))
@@ -260,7 +274,7 @@ private fun VoiceManageScreen(activity: VoiceManageActivity) {
 }
 
 private fun parseManagementCommand(raw: String, language: String): ManagementCommand? {
-    val text = raw.lowercase(Locale.ROOT).trim()
+    val text = VoiceReminderParser.normalizeSpeech(raw).lowercase(Locale.ROOT).trim()
     val action = when {
         listOf("delete", "remove", "हटा", "डिलीट").any { text.contains(it) } -> VoiceAction.DELETE
         listOf("snooze", "postpone", "later", "स्नूज़", "बाद में").any { text.contains(it) } -> VoiceAction.SNOOZE
@@ -294,25 +308,6 @@ private fun parseManagementCommand(raw: String, language: String): ManagementCom
 }
 
 private fun parseRequestedDateTime(text: String): Long? {
-    val calendar = Calendar.getInstance()
-    when {
-        text.contains("day after tomorrow") || text.contains("परसों") -> calendar.add(Calendar.DAY_OF_YEAR, 2)
-        text.contains("tomorrow") || text.contains("कल") -> calendar.add(Calendar.DAY_OF_YEAR, 1)
-        text.contains("today") || text.contains("आज") -> Unit
-        else -> return null
-    }
-    val match = Regex("(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)|(?:सुबह|प्रातः|दोपहर|शाम|रात)\\s*(\\d{1,2})(?::(\\d{2}))?\\s*बजे?").find(text) ?: return null
-    var hour = (match.groupValues[1].ifBlank { match.groupValues[4] }).toIntOrNull() ?: return null
-    val minute = (match.groupValues[2].ifBlank { match.groupValues[5] }).toIntOrNull() ?: 0
-    val marker = match.groupValues[3]
-    if (marker == "pm" && hour < 12) hour += 12
-    if (marker == "am" && hour == 12) hour = 0
-    if (text.contains("शाम") || text.contains("रात") || text.contains("दोपहर")) if (hour in 1..11) hour += 12
-    if (text.contains("सुबह") && hour == 12) hour = 0
-    if (hour !in 0..23 || minute !in 0..59) return null
-    calendar.set(Calendar.HOUR_OF_DAY, hour)
-    calendar.set(Calendar.MINUTE, minute)
-    calendar.set(Calendar.SECOND, 0)
-    calendar.set(Calendar.MILLISECOND, 0)
-    return calendar.timeInMillis.takeIf { it > System.currentTimeMillis() }
+    val draft = VoiceReminderParser.parse(text, "en-IN")
+    return draft.dueAt?.takeIf { !draft.timeNeedsConfirmation && it > System.currentTimeMillis() }
 }

@@ -85,6 +85,15 @@ private fun VoiceCreateScreen(activity: VoiceAssistantActivity) {
 
     fun applyRecognizedText(text: String) {
         spokenText = text
+        val route = classifyVoiceCommand(text)
+        if (route != "create") {
+            val destination = if (route == "manage") VoiceManageActivity::class.java else VoiceQueryActivity::class.java
+            activity.startActivity(Intent(activity, destination).putExtra("voice_command", text).putExtra("voice_language", language))
+            processing = false
+            listening = false
+            activity.finish()
+            return
+        }
         val draft = VoiceReminderParser.parse(text, language)
         title = draft.title
         notes = draft.notes
@@ -115,7 +124,7 @@ private fun VoiceCreateScreen(activity: VoiceAssistantActivity) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Add by Voice", fontWeight = FontWeight.SemiBold) },
+                title = { Text("Voice assistant", fontWeight = FontWeight.SemiBold) },
                 navigationIcon = { IconButton(onClick = { activity.finish() }) { Icon(Icons.Default.ArrowBack, "Back") } }
             )
         }
@@ -125,8 +134,8 @@ private fun VoiceCreateScreen(activity: VoiceAssistantActivity) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("What should I remind you?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text("Speak naturally in English or Hindi. You will review the details before anything is saved.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("How can I help?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text("Create, snooze, complete or ask about reminders in English, Hindi or Hinglish. Review before saving.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = language == "en-IN", onClick = { language = "en-IN" }, label = { Text("English") })
                 FilterChip(selected = language == "hi-IN", onClick = { language = "hi-IN" }, label = { Text("हिंदी") })
@@ -164,6 +173,8 @@ private fun VoiceCreateScreen(activity: VoiceAssistantActivity) {
                                             status = "Couldn't recognize speech. Please try again or type your reminder."
                                         }
                                         override fun onResults(results: Bundle?) {
+                                            listening = false
+                                            processing = false
                                             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                                             if (!matches.isNullOrEmpty()) applyRecognizedText(matches.first())
                                             else { processing = false; status = "No speech detected. Please try again." }
@@ -181,6 +192,8 @@ private fun VoiceCreateScreen(activity: VoiceAssistantActivity) {
                                         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                                         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                                     }
+                                    listening = true
+                                    status = "Listening…"
                                     recognizer.startListening(intent)
                                 }
                             } catch (_: Exception) {
@@ -288,3 +301,17 @@ private fun VoiceCreateScreen(activity: VoiceAssistantActivity) {
     }
 }
 
+
+
+
+internal fun classifyVoiceCommand(raw: String): String {
+    val text = raw.lowercase(Locale.ROOT).trim()
+    if (Regex("""^(please\s+)?(remind me|create|add|set (a )?reminder)\b""").containsMatchIn(text) ||
+        listOf("याद दिला", "yaad dila", "reminder bana").any { text.contains(it) }) return "create"
+    if (Regex("""^(please\s+)?(snooze|postpone|delete|remove|mark|complete|finish|reschedule|move|change|set priority)\b""").containsMatchIn(text) ||
+        listOf("कर दो", "kar do", "करना है", "हटा दो", "हो गया").any { text.contains(it) } &&
+        listOf("snooze", "done", "complete", "delete", "priority", "स्नूज़", "पूरा", "डिलीट", "हटा").any { text.contains(it) }) return "manage"
+    if (Regex("""^(what|when|how many|show|tell|list|which|do i have|is there)\b""").containsMatchIn(text) ||
+        listOf("batao", "dikhao", "kitne", "kya hai", "बताओ", "दिखाओ", "कितने", "कौन से").any { text.contains(it) }) return "query"
+    return "create"
+}

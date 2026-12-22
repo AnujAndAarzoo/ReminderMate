@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -43,18 +44,24 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN_REMINDER_ID = "extra_open_reminder_id"
     }
 
-    private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    private val cameraPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) recoverPending()
+    }
+    private fun recoverPending() {
+        lifecycleScope.launch {
+            ReminderDatabase.get(this@MainActivity).reminderDao().getPending().forEach {
+                ReminderScheduler.schedule(this@MainActivity, it)
+            }
+        }
+    }
+    override fun onResume() {
+        super.onResume()
+        recoverPending()
+    }
+    
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        if (checkSelfPermission(Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            val prefs = getSharedPreferences("remindermate_settings", MODE_PRIVATE)
-            if (!prefs.getBoolean("camera_permission_asked", false)) {
-                prefs.edit().putBoolean("camera_permission_asked", true).apply()
-                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-            }
-        }
         val dao = ReminderDatabase.get(this).reminderDao()
         setContent {
             val vm: ReminderViewModel = viewModel(factory = ReminderViewModel.Factory(dao, this))
@@ -77,16 +84,22 @@ class ReminderViewModel(private val dao: ReminderDao, private val context: andro
         }
     }
     fun complete(item: Reminder) = viewModelScope.launch {
-        dao.update(item.copy(completed = true, snoozedUntil = 0L))
-        ReminderScheduler.cancel(context, item.id)
+        val current = dao.getById(item.id) ?: return@launch
+        if (current.completed || current.dueAt != item.dueAt) return@launch
+        val updated = ReminderScheduler.afterCompletion(current)
+        dao.update(updated)
+        ReminderScheduler.clearAlert(context, item.id)
+        ReminderScheduler.schedule(context, updated)
     }
     fun remove(item: Reminder) = viewModelScope.launch {
         dao.delete(item)
+        ReminderScheduler.clearAlert(context, item.id)
         ReminderScheduler.cancel(context, item.id)
     }
     fun snooze(item: Reminder, delay: Long) = viewModelScope.launch {
         val updated = item.copy(snoozedUntil = System.currentTimeMillis() + delay)
         dao.update(updated)
+        ReminderScheduler.clearAlert(context, item.id)
         ReminderScheduler.schedule(context, updated)
     }
     class Factory(private val dao: ReminderDao, private val context: android.content.Context) : ViewModelProvider.Factory {
@@ -104,7 +117,7 @@ fun ReminderScreen(vm: ReminderViewModel) {
     var query by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<Reminder?>(null) }
     var showAdd by remember { mutableStateOf(false) }
-    var voiceMenu by remember { mutableStateOf(false) }
+    
     var clockNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { clockNow = System.currentTimeMillis(); delay(1000L) } }
     val now = clockNow
@@ -126,26 +139,20 @@ fun ReminderScreen(vm: ReminderViewModel) {
     val overdue = reminders.count { !it.completed && it.dueAt < now && it.snoozedUntil <= now }
     val highPriority = reminders.count { !it.completed && it.priority == "High" }
     Scaffold(
-        topBar = { TopAppBar(navigationIcon = { Surface(shape = androidx.compose.foundation.shape.CircleShape, color = MaterialTheme.colorScheme.primaryContainer) { Icon(Icons.Default.Alarm, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(9.dp).size(24.dp)) } }, title = { Column { Text("ReminderMate", style = MaterialTheme.typography.titleLarge); Text("A little more organised, every day", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)) },
+        topBar = { TopAppBar(navigationIcon = { Surface(shape = androidx.compose.foundation.shape.CircleShape, color = MaterialTheme.colorScheme.primaryContainer) { Icon(Icons.Default.Alarm, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(9.dp).size(24.dp)) } }, title = { Column { Text("ReminderMate", style = MaterialTheme.typography.titleLarge) } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)) },
         floatingActionButton = { Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box {
-                ExtendedFloatingActionButton(onClick = { voiceMenu = true }, icon = { Icon(Icons.Default.Mic, null) }, text = { Text("Voice assistant") })
-                DropdownMenu(expanded = voiceMenu, onDismissRequest = { voiceMenu = false }) {
-                    DropdownMenuItem(text = { Text("Create reminder") }, onClick = { voiceMenu = false; context.startActivity(android.content.Intent(context, VoiceAssistantActivity::class.java)) })
-                    DropdownMenuItem(text = { Text("Manage reminders") }, onClick = { voiceMenu = false; context.startActivity(android.content.Intent(context, VoiceManageActivity::class.java)) })
-                    DropdownMenuItem(text = { Text("Ask about reminders") }, onClick = { voiceMenu = false; context.startActivity(android.content.Intent(context, VoiceQueryActivity::class.java)) })
-                }
-            }
+            ExtendedFloatingActionButton(onClick = { context.startActivity(android.content.Intent(context, VoiceAssistantActivity::class.java)) }, icon = { Icon(Icons.Default.Mic, null) }, text = { Text("Voice assistant") })
             FloatingActionButton(onClick = { editing = null; showAdd = true }) { Icon(Icons.Default.Add, "Add activity") }
         } }
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+        LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp), contentPadding = PaddingValues(bottom = 160.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
             Spacer(Modifier.height(8.dp))
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer), modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column { Text("Your day at a glance", style = MaterialTheme.typography.titleMedium); Text("$pending active activities") }
-                    Column(horizontalAlignment = Alignment.End) { Text("$overdue", style = MaterialTheme.typography.headlineMedium); Text("Overdue") }
-                    Column(horizontalAlignment = Alignment.End) { Text("$highPriority", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.error); Text("High priority") }
+                    Column(Modifier.weight(1f)) { Text("$pending", style = MaterialTheme.typography.headlineMedium); Text("Active") }
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) { Text("$overdue", style = MaterialTheme.typography.headlineMedium); Text("Overdue") }
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) { Text("$highPriority", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.error); Text("High priority") }
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -169,14 +176,14 @@ fun ReminderScreen(vm: ReminderViewModel) {
                 listOf("Personal", "Professional").forEach { f -> FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f) }) }
             }
             Spacer(Modifier.height(8.dp))
+            }
             if (visible.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Nothing here yet. Add an activity with +.") }
+                item { Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { Text("No matching activities.") } }
             } else {
-                LazyColumn(contentPadding = PaddingValues(bottom = 160.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(visible, key = { it.id }) { item ->
                         val notificationAt = if (item.snoozedUntil > now) item.snoozedUntil else item.dueAt - item.notificationLeadMinutes.coerceAtLeast(0) * 60_000L
                         val remaining = (notificationAt - now).coerceAtLeast(0L)
-                        val countdown = if (item.completed) "Completed" else if (item.dueAt < now && item.snoozedUntil <= now) formatCountdown(now - item.dueAt) + " late" else if (remaining == 0L) "Alert sent" else formatCountdown(remaining)
+                        val countdown = if (item.completed) "Completed" else if (item.dueAt < now && item.snoozedUntil <= now) formatCountdown(now - item.dueAt) + " late" else if (remaining == 0L) "Alert due" else formatCountdown(remaining)
                         val timerColor = when {
                             item.completed -> MaterialTheme.colorScheme.tertiary
                             remaining == 0L -> MaterialTheme.colorScheme.error
@@ -227,7 +234,6 @@ fun ReminderScreen(vm: ReminderViewModel) {
                             }
                         }
                     }
-                }
             }
         }
     }
@@ -303,18 +309,19 @@ fun AddReminderDialog(initial: Reminder? = null, onDismiss: () -> Unit, onSave: 
 
 
 internal fun reminderMateColorScheme() = lightColorScheme(
-    primary = androidx.compose.ui.graphics.Color(0xFF176B67),
+    primary = androidx.compose.ui.graphics.Color(0xFF3459A6),
     onPrimary = androidx.compose.ui.graphics.Color(0xFFFFFFFF),
-    primaryContainer = androidx.compose.ui.graphics.Color(0xFFD7F1EC),
-    onPrimaryContainer = androidx.compose.ui.graphics.Color(0xFF073D39),
+    primaryContainer = androidx.compose.ui.graphics.Color(0xFFDFE8FF),
+    onPrimaryContainer = androidx.compose.ui.graphics.Color(0xFF162F66),
     secondary = androidx.compose.ui.graphics.Color(0xFF66558F),
     onSecondary = androidx.compose.ui.graphics.Color(0xFFFFFFFF),
     tertiary = androidx.compose.ui.graphics.Color(0xFFB65F36),
-    background = androidx.compose.ui.graphics.Color(0xFFF6F8F6),
+    background = androidx.compose.ui.graphics.Color(0xFFF3F5FA),
     surface = androidx.compose.ui.graphics.Color(0xFFFFFFFF),
-    surfaceVariant = androidx.compose.ui.graphics.Color(0xFFE8EFEC),
-    onSurface = androidx.compose.ui.graphics.Color(0xFF172522),
-    onSurfaceVariant = androidx.compose.ui.graphics.Color(0xFF53635E),
+    surfaceVariant = androidx.compose.ui.graphics.Color(0xFFE9EDF7),
+    onSurface = androidx.compose.ui.graphics.Color(0xFF15213B),
+    onSurfaceVariant = androidx.compose.ui.graphics.Color(0xFF53617A),
     error = androidx.compose.ui.graphics.Color(0xFFBA1A1A),
     outline = androidx.compose.ui.graphics.Color(0xFF7A8B85)
 )
+

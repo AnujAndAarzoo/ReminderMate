@@ -54,4 +54,20 @@ class VoiceReminderParserTest {
         assertNotNull(result.dueAt)
         assertTrue(result.timeNeedsConfirmation)
     }
+    @Test fun parsesHinglishWithPriorityAndDate() {
+        val result = VoiceReminderParser.parse("kal shaam 4 baje bank report high priority professional daily", "en-IN", fixedNow())
+        val due = Calendar.getInstance().apply { timeInMillis = result.dueAt!! }
+        assertEquals(27, due.get(Calendar.DAY_OF_MONTH))
+        assertEquals(16, due.get(Calendar.HOUR_OF_DAY))
+        assertEquals("High", result.priority)
+        assertEquals("Daily", result.repeat)
+        assertFalse(result.timeNeedsConfirmation)
+    }
+
+    @Test fun classifiesVoiceCommands() {
+        assertEquals("create", classifyVoiceCommand("Remind me to complete report tomorrow at 4 pm"))
+        assertEquals("manage", classifyVoiceCommand("Snooze report for 10 minutes"))
+        assertEquals("query", classifyVoiceCommand("Show overdue tasks"))
+        assertEquals("query", classifyVoiceCommand("pending tasks batao"))
+    }
 }

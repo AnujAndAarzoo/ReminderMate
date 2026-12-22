@@ -21,8 +21,8 @@ data class ParsedVoiceReminder(
  */
 object VoiceReminderParser {
     fun parse(rawText: String, language: String, now: Long = System.currentTimeMillis()): ParsedVoiceReminder {
-        val text = normalizeDigits(rawText.trim())
-        val lower = text.lowercase(Locale.ROOT)
+        val text = normalizeSpeech(rawText.trim())
+        val lower = text.substringBefore(" notes", text).lowercase(Locale.ROOT)
         val calendar = Calendar.getInstance().apply { timeInMillis = now }
         val dateFound = applyDate(calendar, lower, now)
         val dateOnlyCalendar = (calendar.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
@@ -46,7 +46,8 @@ object VoiceReminderParser {
         if (!dateFound && time != null && calendar.timeInMillis <= now) {
             calendar.add(Calendar.DAY_OF_YEAR, 1)
         }
-        val dueAt = if (time != null) calendar.timeInMillis else null
+        val hasNumericDate = Regex("""\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b""").containsMatchIn(lower)
+        val dueAt = if (time != null && (!hasNumericDate || dateFound)) calendar.timeInMillis else null
 
         val lead = Regex("""(?i)(?:notify me|remind me|alert me)?\s*(\d{1,4})\s*(minutes?|mins?|minutes? before|मिनट)\s*(?:before|पहले)?""")
             .find(lower)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(0, 10080) ?: 0
@@ -76,7 +77,7 @@ object VoiceReminderParser {
             .replace(Regex("""(?i)please\s+remind\s+me\s+to|remind\s+me\s+to|remind\s+me|please\s+remind\s+me|create\s+(?:a\s+)?reminder\s+to|add\s+(?:a\s+)?(?:work\s+)?task\s+to"""), " ")
             .replace(Regex("""(?i)day after tomorrow|tomorrow|today|next\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}\b"""), " ")
             .replace(Regex("""(?i)\b(?:at\s*)?\d{1,2}(?::|\s)\d{2}\s*(?:a\.?m\.?|p\.?m\.?)?\b|\b\d{1,2}\s*(?:a\.?m\.?|p\.?m\.?)\b|\b\d{1,2}\s*o'?clock\b|\b\d{1,2}\s*बजे\b"""), " ")
-            .replace(Regex("""(?i)\b(?:high|medium|low)\s+priority\b|\burgent\b|\b(?:personal|professional|work|office)\b|\b(?:notify|alert)\s+me\b|\b\d{1,4}\s*(?:minutes?|mins?)\s*(?:before)?\b|\b(?:every\s+day|daily|every\s+week|weekly|every\s+month|monthly)\b"""), " ")
+            .replace(Regex("""(?i)\b(?:high|medium|low)\s+priority\b|\burgent\b|\b(?:personal|professional)\b|\b(?:notify|alert)\s+me\b|\b\d{1,4}\s*(?:minutes?|mins?)\s*(?:before)?\b|\b(?:every\s+day|daily|every\s+week|weekly|every\s+month|monthly)\b"""), " ")
             .replace(Regex("""कल|परसों|आज|अगले दिन|सुबह|प्रातः|दोपहर|शाम|रात|हर दिन|रोज|प्रतिदिन|हर हफ्ते|साप्ताहिक|हर महीने|मासिक|उच्च प्राथमिकता|मध्यम प्राथमिकता|कम प्राथमिकता|प्रोफेशनल|ऑफिस|काम|व्यक्तिगत|मुझे|याद दिलाना|याद दिला देना|\d+\s*मिनट\s*पहले|\d{1,2}(?::\d{2})?\s*बजे"""), " ")
             .replace(Regex("""(?i)\b(?:on|by|at|in|for|and|with|category|priority|notify|before)\b"""), " ")
             .replace(Regex("""\s+"""), " ")
@@ -174,7 +175,8 @@ object VoiceReminderParser {
             var year = date.groupValues[3].toIntOrNull() ?: calendar.get(Calendar.YEAR)
             if (year < 100) year += 2000
             if (month !in 0..11 || day !in 1..31) return false
-            calendar.set(year, month, day)
+            val candidate = runCatching { java.time.LocalDate.of(year, month + 1, day) }.getOrNull() ?: return false
+            calendar.set(candidate.year, candidate.monthValue - 1, candidate.dayOfMonth)
             return true
         }
 
@@ -193,7 +195,8 @@ object VoiceReminderParser {
             val year = yearText.toIntOrNull() ?: calendar.get(Calendar.YEAR)
             val month = monthNames[monthName.lowercase(Locale.ROOT)] ?: return false
             if (day !in 1..31) return false
-            calendar.set(year, month, day)
+            val candidate = runCatching { java.time.LocalDate.of(year, month + 1, day) }.getOrNull() ?: return false
+            calendar.set(candidate.year, candidate.monthValue - 1, candidate.dayOfMonth)
             return true
         }
 
@@ -207,11 +210,37 @@ object VoiceReminderParser {
             val target = weekdays[weekdayMatch.groupValues[1].lowercase(Locale.ROOT)] ?: return false
             var days = (target - calendar.get(Calendar.DAY_OF_WEEK) + 7) % 7
             if (days == 0) days = 7
-            if (lower.contains("next ")) days = if (days < 7) days + 7 else days
+            // "Next Monday" means the next occurrence, not an extra week.
             calendar.add(Calendar.DAY_OF_YEAR, days)
             return true
         }
         return false
+    }
+
+    internal fun normalizeSpeech(value: String): String {
+        var text = normalizeDigits(value)
+        val translations = listOf(
+            "day after tomorrow" to "day after tomorrow", "parson" to "day after tomorrow", "parso" to "day after tomorrow",
+            "kal" to "tomorrow", "aaj" to "today", "subah" to "morning", "dopahar" to "afternoon",
+            "shaam" to "evening", "sham" to "evening", "raat" to "tonight",
+            "baje" to "बजे", "bajey" to "बजे", "roz" to "daily", "har din" to "daily",
+            "har hafte" to "weekly", "har mahine" to "monthly", "minute pehle" to "minutes before",
+            "minat pehle" to "minutes before", "yaad dila dena" to "", "yaad dilana" to "",
+            "mujhe" to "", "kar do" to "", "कर दो" to "", "हाई प्रायोरिटी" to "high priority",
+            "हाई प्रायॉरिटी" to "high priority", "लो प्रायोरिटी" to "low priority"
+        )
+        translations.forEach { (from, to) ->
+            text = text.replace(Regex("(?i)(?<![\\p{L}])" + Regex.escape(from) + "(?![\\p{L}])"), to)
+        }
+        text = text.replace(Regex("""(?i)\b(morning|afternoon|evening|tonight)\s+(\d{1,2})(?::(\d{2}))?\s*बजे?""")) { m ->
+            val period = if (m.groupValues[1].equals("morning", true)) "am" else "pm"
+            m.groupValues[2] + (if (m.groupValues[3].isBlank()) "" else ":" + m.groupValues[3]) + " " + period
+        }
+        text = text.replace(Regex("""(?i)\b(\d{1,2})(?::(\d{2}))?\s*बजे\s*(morning|afternoon|evening|tonight)\b""")) { m ->
+            val period = if (m.groupValues[3].equals("morning", true)) "am" else "pm"
+            m.groupValues[1] + (if (m.groupValues[2].isBlank()) "" else ":" + m.groupValues[2]) + " " + period
+        }
+        return text
     }
 
     private fun normalizeDigits(value: String): String {
@@ -224,3 +253,4 @@ object VoiceReminderParser {
         }
     }
 }
+

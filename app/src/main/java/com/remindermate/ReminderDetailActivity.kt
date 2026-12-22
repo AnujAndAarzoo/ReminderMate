@@ -71,8 +71,9 @@ class ReminderDetailActivity : ComponentActivity() {
                                 Button(modifier = Modifier.fillMaxWidth(), onClick = {
                                     scope.launch {
                                         withContext(Dispatchers.IO) {
-                                            dao.update(item.copy(completed = true, snoozedUntil = 0L))
-                                            ReminderScheduler.cancel(this@ReminderDetailActivity, item.id)
+                                            val updated = ReminderScheduler.afterCompletion(item)
+                                            dao.update(updated)
+                                            ReminderScheduler.schedule(this@ReminderDetailActivity, updated)
                                         }
                                         (getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager).cancel(item.id.toInt())
                                         finish()
@@ -87,3 +88,4 @@ class ReminderDetailActivity : ComponentActivity() {
         }
     }
 }
+

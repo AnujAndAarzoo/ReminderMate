@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.remindermate.data.Reminder
 import com.remindermate.data.ReminderDatabase
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -98,7 +99,7 @@ class VoiceQueryActivity : ComponentActivity() {
 private fun VoiceQueryScreen(activity: VoiceQueryActivity) {
     val context = LocalContext.current
     val dao = remember { ReminderDatabase.get(context).reminderDao() }
-    var language by remember { mutableStateOf("en-IN") }
+    var language by remember { mutableStateOf(activity.intent.getStringExtra("voice_language") ?: "en-IN") }
     var question by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("Ask about today's tasks, upcoming reminders, overdue items or priorities.") }
     var result by remember { mutableStateOf<QueryResult?>(null) }
@@ -184,6 +185,13 @@ private fun VoiceQueryScreen(activity: VoiceQueryActivity) {
         } else status = "Text-to-Speech is not ready. The answer is available on screen."
     }
 
+    LaunchedEffect(Unit) {
+        activity.intent.getStringExtra("voice_command")?.takeIf { it.isNotBlank() }?.let { command ->
+            allReminders = dao.observeAll().first()
+            runQuery(command)
+        }
+    }
+
     Scaffold(topBar = {
         TopAppBar(title = { Text("Ask ReminderMate") },
             navigationIcon = { IconButton(onClick = { activity.finish() }) { Icon(Icons.Default.ArrowBack, "Back") } })
@@ -247,7 +255,7 @@ private fun engineLanguage(engine: TextToSpeech?, language: String) {
 }
 
 private fun classifyReminderQuery(raw: String): Pair<ReminderQuery, List<String>>? {
-    val text = raw.lowercase(Locale.ROOT).trim()
+    val text = VoiceReminderParser.normalizeSpeech(raw).lowercase(Locale.ROOT).trim()
     val tokens = text.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length > 1 }
     val stop = setOf("what", "is", "are", "my", "the", "about", "when", "tell", "me", "show", "find", "details",
         "detail", "reminder", "reminders", "task", "tasks", "please", "kya", "hai", "mere", "meri", "ka", "ki",
@@ -255,7 +263,7 @@ private fun classifyReminderQuery(raw: String): Pair<ReminderQuery, List<String>
     val detailTerms = tokens.filterNot { it in stop }
     val query = when {
         listOf("high priority", "priority", "उच्च प्राथमिकता", "हाई प्राथमिकता", "प्राथमिकता").any { text.contains(it) } -> ReminderQuery.HIGH_PRIORITY
-        listOf("summary", "overview", "how many", "कितने", "कुल", "सारांश").any { text.contains(it) } -> ReminderQuery.SUMMARY
+        listOf("summary", "overview", "how many", "kitne", "कितने", "कुल", "सारांश").any { text.contains(it) } -> ReminderQuery.SUMMARY
         listOf("overdue", "late", "missed", "ओवरड्यू", "बकाया", "छूटे").any { text.contains(it) } -> ReminderQuery.OVERDUE
         listOf("upcoming", "next", "आने वाले", "आगामी", "अगले").any { text.contains(it) } -> ReminderQuery.UPCOMING
         listOf("today", "आज", "आज के", "आज मेरे").any { text.contains(it) } -> ReminderQuery.TODAY
@@ -265,3 +273,4 @@ private fun classifyReminderQuery(raw: String): Pair<ReminderQuery, List<String>
     }
     return query?.let { it to if (it == ReminderQuery.DETAIL) detailTerms else emptyList() }
 }
+
