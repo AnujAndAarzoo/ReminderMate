@@ -39,7 +39,9 @@ import java.util.Locale
 class VoiceAssistantActivity : ComponentActivity() {
     private var onPermissionGranted: (() -> Unit)? = null
     private val audioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) onPermissionGranted?.invoke()
+        val callback = onPermissionGranted
+        onPermissionGranted = null
+        if (granted) callback?.invoke() else android.widget.Toast.makeText(this, "Microphone permission denied. You can type instead.", android.widget.Toast.LENGTH_LONG).show()
     }
 
     fun requestAudioPermission(onGranted: () -> Unit) {
@@ -138,7 +140,12 @@ private fun VoiceCreateScreen(activity: VoiceAssistantActivity) {
             Button(
                 enabled = !processing,
                 onClick = {
-                    if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                    if (listening) {
+                        speechRecognizer?.stopListening()
+                        listening = false
+                        processing = true
+                        status = "Understanding your request…"
+                    } else if (!SpeechRecognizer.isRecognitionAvailable(context)) {
                         status = "Speech recognition is unavailable. Please type your reminder below."
                         showConfirmation = true
                     } else {
@@ -188,11 +195,12 @@ private fun VoiceCreateScreen(activity: VoiceAssistantActivity) {
             ) {
                 Icon(Icons.Default.Mic, null)
                 Spacer(Modifier.width(8.dp))
-                Text(if (listening) "Listening…" else "Start speaking")
+                Text(if (listening) "Stop and process" else "Start speaking")
             }
 
-            if (spokenText.isNotBlank()) {
-                OutlinedTextField(spokenText, { spokenText = it }, label = { Text("Recognized speech") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+            if (true) {
+                OutlinedTextField(spokenText, { spokenText = it }, label = { Text("Speak or type your command") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+                OutlinedButton(onClick = { applyRecognizedText(spokenText) }, enabled = spokenText.isNotBlank() && !listening && !processing, modifier = Modifier.fillMaxWidth()) { Text("Understand command") }
             }
 
             if (showConfirmation) {
@@ -239,7 +247,7 @@ private fun VoiceCreateScreen(activity: VoiceAssistantActivity) {
                 if (timeNeedsConfirmation) Text("AM/PM was not clearly spoken. Use the date/time picker to verify the exact time.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 Text("Recognized text and all reminder details must be checked before saving.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 Button(
-                    enabled = title.isNotBlank() && dueAt != null && dueAt!! > System.currentTimeMillis() && !saving,
+                    enabled = title.isNotBlank() && dueAt != null && dueAt!! > System.currentTimeMillis() && !saving && !timeNeedsConfirmation,
                     onClick = {
                         saving = true
                         scope.launch {
