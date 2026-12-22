@@ -9,6 +9,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -102,6 +104,7 @@ fun ReminderScreen(vm: ReminderViewModel) {
     var query by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<Reminder?>(null) }
     var showAdd by remember { mutableStateOf(false) }
+    var voiceMenu by remember { mutableStateOf(false) }
     var clockNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { clockNow = System.currentTimeMillis(); delay(1000L) } }
     val now = clockNow
@@ -125,9 +128,14 @@ fun ReminderScreen(vm: ReminderViewModel) {
     Scaffold(
         topBar = { TopAppBar(navigationIcon = { Surface(shape = androidx.compose.foundation.shape.CircleShape, color = MaterialTheme.colorScheme.primaryContainer) { Icon(Icons.Default.Alarm, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(9.dp).size(24.dp)) } }, title = { Column { Text("ReminderMate", style = MaterialTheme.typography.titleLarge); Text("A little more organised, every day", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)) },
         floatingActionButton = { Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SmallFloatingActionButton(onClick = { context.startActivity(android.content.Intent(context, VoiceAssistantActivity::class.java)) }, containerColor = MaterialTheme.colorScheme.secondaryContainer) { Icon(Icons.Default.Mic, "Add by voice") }
-            SmallFloatingActionButton(onClick = { context.startActivity(android.content.Intent(context, VoiceManageActivity::class.java)) }, containerColor = MaterialTheme.colorScheme.tertiaryContainer) { Icon(Icons.Default.Edit, "Manage by voice") }
-            SmallFloatingActionButton(onClick = { context.startActivity(android.content.Intent(context, VoiceQueryActivity::class.java)) }, containerColor = MaterialTheme.colorScheme.secondaryContainer) { Icon(Icons.Default.Mic, "Ask by voice") }
+            Box {
+                ExtendedFloatingActionButton(onClick = { voiceMenu = true }, icon = { Icon(Icons.Default.Mic, null) }, text = { Text("Voice assistant") })
+                DropdownMenu(expanded = voiceMenu, onDismissRequest = { voiceMenu = false }) {
+                    DropdownMenuItem(text = { Text("Create reminder") }, onClick = { voiceMenu = false; context.startActivity(android.content.Intent(context, VoiceAssistantActivity::class.java)) })
+                    DropdownMenuItem(text = { Text("Manage reminders") }, onClick = { voiceMenu = false; context.startActivity(android.content.Intent(context, VoiceManageActivity::class.java)) })
+                    DropdownMenuItem(text = { Text("Ask about reminders") }, onClick = { voiceMenu = false; context.startActivity(android.content.Intent(context, VoiceQueryActivity::class.java)) })
+                }
+            }
             FloatingActionButton(onClick = { editing = null; showAdd = true }) { Icon(Icons.Default.Add, "Add activity") }
         } }
     ) { padding ->
@@ -164,11 +172,11 @@ fun ReminderScreen(vm: ReminderViewModel) {
             if (visible.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Nothing here yet. Add an activity with +.") }
             } else {
-                LazyColumn(contentPadding = PaddingValues(bottom = 90.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyColumn(contentPadding = PaddingValues(bottom = 160.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(visible, key = { it.id }) { item ->
                         val notificationAt = if (item.snoozedUntil > now) item.snoozedUntil else item.dueAt - item.notificationLeadMinutes.coerceAtLeast(0) * 60_000L
                         val remaining = (notificationAt - now).coerceAtLeast(0L)
-                        val countdown = if (item.completed) "Completed" else if (remaining == 0L) "Notification time reached" else formatCountdown(remaining)
+                        val countdown = if (item.completed) "Completed" else if (item.dueAt < now && item.snoozedUntil <= now) formatCountdown(now - item.dueAt) + " late" else if (remaining == 0L) "Alert sent" else formatCountdown(remaining)
                         val timerColor = when {
                             item.completed -> MaterialTheme.colorScheme.tertiary
                             remaining == 0L -> MaterialTheme.colorScheme.error
@@ -209,7 +217,7 @@ fun ReminderScreen(vm: ReminderViewModel) {
                                     Column(Modifier.padding(horizontal = 8.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                         Icon(Icons.Default.Alarm, contentDescription = "Time until notification", tint = timerColor)
                                         Text(countdown, color = timerColor, style = MaterialTheme.typography.titleMedium, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                                        Text(if (item.completed) "Done" else if (remaining == 0L) "Alert due" else "until alert", color = timerColor, style = MaterialTheme.typography.labelSmall)
+                                        Text(if (item.completed) "Done" else if (item.dueAt < now && item.snoozedUntil <= now) "Overdue" else if (remaining == 0L) "Alert due" else "until alert", color = timerColor, style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                                 Column {
@@ -254,7 +262,7 @@ fun AddReminderDialog(initial: Reminder? = null, onDismiss: () -> Unit, onSave: 
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "New activity" else "Edit activity") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(title, { title = it }, label = { Text("Activity title *") }, singleLine = true)
                 OutlinedTextField(notes, { notes = it }, label = { Text("Description / notes") })
                 Text("Category")
